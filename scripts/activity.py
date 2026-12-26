@@ -4,6 +4,7 @@ Usage: GITHUB_TOKEN=... python scripts/activity.py [username]
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 from datetime import date
@@ -50,6 +51,34 @@ def fetch():
     if "errors" in body:
         raise SystemExit(body["errors"])
     return body["data"]["user"]
+
+
+def fetch_calendar():
+    """Read the calendar shown on the public profile.
+
+    The API hides contributions in repos the token can't access, which leaves false gaps in the streak.
+    Raises if the page can't be parsed, so the last good card stays up.
+    """
+    req = urllib.request.Request(f"https://github.com/users/{USER}/contributions", headers={"User-Agent": USER})
+    with urllib.request.urlopen(req) as r:
+        page = r.read().decode()
+    dates = {}
+    for tag in re.findall(r"<td\b[^>]*>", page):
+        day, cell = re.search(r'data-date="([\d-]+)"', tag), re.search(r'\bid="([^"]+)"', tag)
+        if day and cell:
+            dates[cell[1]] = day[1]
+    counts = {}
+    for cell, n in re.findall(r'<tool-tip\b[^>]*\bfor="([^"]+)"[^>]*>\s*(No|[\d,]+) contributions?\b', page):
+        if cell in dates:
+            counts[dates[cell]] = 0 if n == "No" else int(n.replace(",", ""))
+    if len(counts) < 365 or len(counts) != len(dates):
+        raise SystemExit(f"could not parse public calendar: {len(counts)} counts for {len(dates)} days")
+    weeks = []
+    for day in sorted(counts):
+        if not weeks or date.fromisoformat(day).isoweekday() == 7:
+            weeks.append({"contributionDays": []})
+        weeks[-1]["contributionDays"].append({"date": day, "contributionCount": counts[day]})
+    return {"totalContributions": sum(counts.values()), "weeks": weeks}
 
 
 def streaks(days):
@@ -140,7 +169,9 @@ def render(u):
 
 
 if __name__ == "__main__":
-    svg = render(fetch())
+    user = fetch()
+    user["contributionsCollection"]["contributionCalendar"] = fetch_calendar()
+    svg = render(user)
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(svg)
     print(f"wrote {os.path.normpath(OUT)}")
